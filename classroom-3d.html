@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>2-5반 부스 배치</title>
+<style>
+  body { margin: 0; font-family: sans-serif; overflow: hidden; }
+  #panel { position: fixed; top: 10px; left: 10px; width: 170px; background: #fffe; padding: 10px;
+           border-radius: 8px; box-shadow: 0 2px 8px #0003; max-height: 95vh; overflow-y: auto; font-size: 13px; }
+  #panel h3 { margin: 6px 0; font-size: 14px; }
+  button { display: block; width: 100%; margin: 3px 0; padding: 6px; border: 1px solid #ccc;
+           border-radius: 5px; background: #fff; cursor: pointer; font-size: 13px; }
+  button:hover { background: #eef; }
+  #sel { position: fixed; top: 10px; right: 10px; width: 190px; background: #fffe; padding: 10px;
+         border-radius: 8px; box-shadow: 0 2px 8px #0003; font-size: 13px; display: none; }
+  #sel input { width: 100%; box-sizing: border-box; margin: 3px 0; padding: 4px; }
+  #help { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); background: #000a;
+          color: #fff; padding: 6px 12px; border-radius: 6px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <button id="undo">↩ 뒤로가기 (Ctrl+Z)</button>
+  <h3>보기</h3>
+  <button id="view3d">3D 보기</button>
+  <button id="viewTop">위에서 보기</button>
+  <h3>추가하기</h3>
+  <div id="palette"></div>
+  <h3>파일</h3>
+  <button id="png">사진 저장</button>
+  <button id="reset">전체 초기화</button>
+</div>
+
+<div id="sel">
+  <b>선택한 물건</b>
+  <div>이름표</div><input id="label">
+  <div>가로 / 세로 (m)</div>
+  <input id="w" type="number" step="0.1"><input id="d" type="number" step="0.1">
+  <div>좌우 회전 / 기울기 (°)</div>
+  <input id="ry" type="number" step="15"><input id="rx" type="number" step="15">
+  <div>띄우는 높이 (m, ↑↓키)</div><input id="h" type="number" step="0.05" min="0">
+  <button id="rot">회전 90° (R)</button>
+  <button id="copy">복제 (C)</button>
+  <button id="del">삭제 (Del)</button>
+</div>
+
+<div id="help">버튼 클릭 → 바닥에 클릭해서 놓기 · 창문·문 클릭으로 열고 닫기 · 물건 드래그로 이동 · ↑↓ 높이 조절 · R 회전, Q/E 15° 회전 · T/G 기울이기 · Del 삭제 · Ctrl+Z 뒤로가기 · 빈 곳 드래그로 시점 회전, 휠로 확대</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ===== 교실 크기 (m) =====
+const W = 8, D = 10, H = 2.8;   // 가로 8m(칠판 쪽), 세로 10m. x: -4~4, z: -5~5 (z=-5 이 칠판 쪽)
+
+// ===== 기본 설정 =====
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xdde3ea);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x888888, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+sun.position.set(-6, 8, 3);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7 });
+scene.add(sun);
+
+function view3d() { camera.position.set(0, 11, 12); controls.target.set(0, 0, 0); controls.update(); }
+function viewTop() { camera.position.set(0, 14, 0.01); controls.target.set(0, 0, 0); controls.update(); }
+view3d();
+
+// ===== 교실 만들기 =====
+const mat = c => new THREE.MeshStandardMaterial({ color: c });
+function box(w, h, d, color, x, y, z, parent = scene) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color));
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+// 안쪽만 보이는 판 (바깥에서 보면 투명해져서 안이 보임)
+function plane(w, h, color, x, y, z, rotY) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat(color));
+  m.position.set(x, y, z);
+  m.rotation.y = rotY;
+  m.receiveShadow = true;
+  scene.add(m);
+  return m;
+}
+
+// 바닥 + 1m 격자
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), mat(0xd9d6cf));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+const grid = new THREE.GridHelper(10, 10, 0x999999, 0xbbbbbb);
+grid.scale.x = W / D;
+grid.position.y = 0.002;
+scene.add(grid);
+
+// 벽 (크림색)
+const walls = [
+  { len: W, x: 0, z: -D / 2, r: 0 },            // 앞 (칠판)
+  { len: W, x: 0, z: D / 2, r: Math.PI },       // 뒤
+  { len: D, x: -W / 2, z: 0, r: Math.PI / 2 },  // 왼쪽 (창문)
+  { len: D, x: W / 2, z: 0, r: -Math.PI / 2 },  // 오른쪽 (복도, 문)
+];
+for (const w of walls) {
+  plane(w.len, H - 1, 0xf0e8c4, w.x, 1 + (H - 1) / 2, w.z, w.r);
+  plane(w.len, 1, 0xe2d6a6, w.x, 0.5, w.z, w.r);
+}
+const F = 0.01; // 벽에서 살짝 띄우기
+
+// 앞벽: 칠판, 게시판, TV, 시계
+plane(4.0, 1.2, 0x2f5a46, 0.4, 1.5, -D / 2 + F * 2, 0);
+plane(1.2, 1.3, 0x3d6e56, -2.4, 1.45, -D / 2 + F, 0);
+plane(1.2, 1.3, 0x3d6e56, 3.1, 1.45, -D / 2 + F, 0);
+box(1.3, 0.75, 0.08, 0x111111, -3.2, 2.15, -D / 2 + 0.4);   // 천장에 달린 TV
+box(0.05, 0.4, 0.05, 0x444444, -3.2, 2.65, -D / 2 + 0.4);
+const clock = new THREE.Mesh(new THREE.CircleGeometry(0.18, 32), mat(0xffffff));
+clock.position.set(3.1, 2.4, -D / 2 + F * 3);
+scene.add(clock);
+
+// 클릭하면 옆으로 미끄러져 열리고 닫히는 창문·문
+const sliders = [];
+function slider(w, h, color, x, y, z, rotY, dz, opacity = 1) {
+  const m = box(w, h, 0.04, color, x, y, z);
+  m.rotation.y = rotY;
+  if (opacity < 1) { m.material.transparent = true; m.material.opacity = opacity; m.castShadow = false; }
+  m.userData = { dz, open: false };
+  sliders.push(m);
+}
+function toggle(m) {
+  m.userData.open = !m.userData.open;
+  m.position.z += m.userData.open ? m.userData.dz : -m.userData.dz;
+}
+
+// 창 한 묶음: 아래 미닫이 창(2장씩 짝) + 위 고정 창
+// x: 벽 위치, z0: 묶음 가운데, n: 창 장수, pw: 창 1장 폭, y0~y1: 아래 창 높이
+function windows(x, rotY, z0, n, pw, y0, y1, glass, behind, opacity) {
+  const sign = Math.sign(-x);                  // 벽 안쪽 방향
+  const h = y1 - y0, top = H - 0.1 - y1 - 0.05;
+  plane(n * pw, h, behind, x + sign * F, (y0 + y1) / 2, z0, rotY);
+  plane(n * pw, top, glass, x + sign * F * 2, y1 + 0.05 + top / 2, z0, rotY);
+  for (let i = 0; i < n; i++) {
+    const z = z0 - n * pw / 2 + (i + 0.5) * pw;
+    const first = i % 2 === 0;                 // 짝의 앞 창이 뒤 창 쪽으로 밀려 열림
+    slider(pw, h, glass, x + sign * (first ? 0.03 : 0.07), (y0 + y1) / 2, z, rotY, first ? pw : -pw, opacity);
+  }
+}
+// 왼쪽 벽(바깥): 기둥 사이 큰 창 2묶음, 투명 유리, 창턱 1m
+windows(-W / 2, Math.PI / 2, -2.4, 4, 0.9, 1.0, 2.2, 0xe8f6ff, 0x5fb0ff, 0.45);
+windows(-W / 2, Math.PI / 2, 2.4, 4, 0.9, 1.0, 2.2, 0xe8f6ff, 0x5fb0ff, 0.45);
+// 오른쪽 벽(복도): 불투명 간유리 창 2묶음 (가운데는 벽)
+for (const z of [-1.9, 1.9])
+  windows(W / 2, -Math.PI / 2, z, 2, 0.7, 1.0, 2.1, 0xdfe4e8, 0x555555, 0.9);
+// 오른쪽 벽: 앞문, 뒷문 (미닫이, 간유리)
+for (const z of [-4.1, 4.1]) {
+  plane(1.0, 2.1, 0x333333, W / 2 - F, 1.05, z, -Math.PI / 2);    // 복도
+  plane(1.0, 0.5, 0xdfe4e8, W / 2 - F * 2, 2.4, z, -Math.PI / 2); // 문 위 창
+  slider(1.0, 2.1, 0xcfd5da, W / 2 - 0.04, 1.05, z, -Math.PI / 2, z < 0 ? 1 : -1);
+}
+// 뒷벽: 게시판
+plane(4, 1.1, 0xc9a77c, 0, 1.8, D / 2 - F, Math.PI);
+
+// ===== 배치할 물건 목록 =====
+// type: box(통짜), table(다리 있는 탁자), chair, person, zone(바닥 구역)
+const CATALOG = {
+  wall2:  { name: '가벽 2m',     type: 'box',   size: [2, 1.8, 0.1],    color: 0xf3eee4 },
+  wall1:  { name: '가벽 1m',     type: 'box',   size: [1, 1.8, 0.1],    color: 0xf3eee4 },
+  board:  { name: '우드락 (세움)', type: 'box', size: [1.2, 1.0, 0.01], color: 0xffffff },
+  boardF: { name: '우드락 (눕힘)', type: 'box', size: [1.2, 0.01, 1.0], color: 0xffffff },
+  desk:   { name: '학생 책상',   type: 'table', size: [0.65, 0.75, 0.5], color: 0xd8b98a },
+  chair:  { name: '의자',        type: 'chair', size: [0.45, 0.85, 0.45], color: 0x9ccf5a },
+  table:  { name: '긴 테이블',   type: 'table', size: [1.8, 0.74, 0.6], color: 0xeeeeee },
+  locker2: { name: '사물함 2칸', type: 'box',   size: [1.0, 1.1, 0.45], color: 0xd9a866, cells: 2 },
+  locker3: { name: '사물함 3칸', type: 'box',   size: [1.2, 1.9, 0.45], color: 0xd9a866, cells: 3 },
+  podium: { name: '교탁',        type: 'box',   size: [0.9, 1.1, 0.6],  color: 0xc79a62 },
+  tv:     { name: 'TV(스탠드)',  type: 'box',   size: [1.2, 1.5, 0.3],  color: 0x222222 },
+  burner: { name: '버너',        type: 'box',   size: [0.35, 0.12, 0.3], color: 0x555555, small: true },
+  laptop: { name: '노트북',      type: 'box',   size: [0.35, 0.03, 0.25], color: 0x888888, small: true },
+  dart:   { name: '다트판',      type: 'box',   size: [0.6, 1.7, 0.1],  color: 0xcc3333 },
+  bin:    { name: '쓰레기통',    type: 'box',   size: [0.4, 0.6, 0.4],  color: 0x3355aa },
+  cooler: { name: '아이스박스',  type: 'box',   size: [0.6, 0.4, 0.4],  color: 0x3399cc },
+  zone:   { name: '구역',        type: 'zone',  size: [2, 0.02, 2],     color: 0xffcc66 },
+  person: { name: '사람(키 참고)', type: 'person', size: [0.45, 1.7, 0.3], color: 0x666666 },
+};
+
+function build(type) {
+  const c = CATALOG[type], [w, h, d] = c.size, g = new THREE.Group();
+  if (c.type === 'table' || c.type === 'chair') {
+    const top = c.type === 'chair' ? 0.45 : h;
+    box(w, 0.04, d, c.color, 0, top - 0.02, 0, g);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1])
+      box(0.04, top, 0.04, 0x999999, sx * (w / 2 - 0.04), top / 2, sz * (d / 2 - 0.04), g);
+    if (c.type === 'chair') box(w, h - top, 0.04, c.color, 0, (h + top) / 2, -d / 2, g);
+  } else if (c.type === 'person') {
+    const m = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, h - 0.4), mat(c.color));
+    m.position.y = h / 2; m.castShadow = true; g.add(m);
+  } else if (c.type === 'zone') {
+    const m = box(w, h, d, c.color, 0, h / 2, 0, g);
+    m.material.transparent = true; m.material.opacity = 0.5; m.castShadow = false;
+  } else if (c.cells) {  // 사물함: 칸마다 나눠서
+    for (let i = 0; i < c.cells; i++) for (let j = 0; j < 2; j++)
+      box(w / c.cells - 0.02, h / 2 - 0.02, d, c.color, -w / 2 + (i + 0.5) * w / c.cells, (j + 0.5) * h / 2, 0, g);
+  } else {
+    box(w, h, d, c.color, 0, h / 2, 0, g);
+  }
+  g.userData = { type, label: c.name };
+  g.add(makeLabel(c.name, h));
+  return g;
+}
+
+// 이름표 (물건 위에 뜨는 글자)
+function makeLabel(text, h) {
+  const cv = document.createElement('canvas');
+  cv.width = 256; cv.height = 64;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#000a'; ctx.fillRect(0, 0, 256, 64);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 30px sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, 128, 32);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthTest: false }));
+  s.scale.set(0.8, 0.2, 1);
+  s.position.y = h + 0.25;
+  s.name = 'label';
+  return s;
+}
+function setLabel(g, text) {
+  g.userData.label = text;
+  const old = g.getObjectByName('label');
+  g.remove(old);
+  const s = makeLabel(text, CATALOG[g.userData.type].size[1]);
+  s.scale.x /= g.scale.x; s.scale.y /= g.scale.y;  // 크기 조절해도 글자는 그대로
+  g.add(s);
+}
+
+// ===== 배치된 물건 관리 =====
+let items = [];
+function addItem(d) {
+  const g = build(d.type);
+  g.position.set(d.x, 0, d.z);
+  g.rotation.order = 'YXZ';   // 좌우로 돌린 뒤 그 방향 기준으로 기울임
+  g.rotation.y = d.r || 0;
+  g.rotation.x = d.rx || 0;
+  g.scale.set(d.sx || 1, 1, d.sz || 1);
+  g.userData.lift = d.y || 0;
+  scene.add(g);
+  items.push(g);
+  setLabel(g, d.label || g.userData.label);
+  fixHeight(g);
+  return g;
+}
+function removeItem(g) {
+  scene.remove(g);
+  items = items.filter(i => i !== g);
+}
+// 버너·노트북 같은 작은 물건은 탁자 위에 올라가게
+// 높이 = (작은 물건이면 아래 탁자 높이) + 직접 올린 높이(lift)
+function fixHeight(g) {
+  let y = 0;
+  if (CATALOG[g.userData.type].small) for (const o of items) {
+    if (o === g || CATALOG[o.userData.type].small) continue;
+    const b = new THREE.Box3().setFromObject(o);
+    const p = g.position;
+    if (p.x > b.min.x && p.x < b.max.x && p.z > b.min.z && p.z < b.max.z)
+      y = Math.max(y, CATALOG[o.userData.type].size[1]);
+  }
+  g.position.y = y + g.userData.lift;
+}
+
+// ===== 저장 / 뒤로가기 =====
+const KEY = 'classroom-layout5';
+const DEFAULT = [{ type: 'podium', x: 0.4, z: -4.2 },
+  { type: 'locker3', x: -3.2, z: 4.75 },
+  ...[-2.1, -1.1, -0.1, 0.9, 1.9, 2.9].map(x => ({ type: 'locker2', x, z: 4.75 }))];
+const history = [];
+let last = localStorage.getItem(KEY) || JSON.stringify(DEFAULT);
+
+function snapshot() {
+  return JSON.stringify(items.map(g => ({
+    type: g.userData.type, label: g.userData.label,
+    x: g.position.x, y: g.userData.lift, z: g.position.z, r: g.rotation.y, rx: g.rotation.x, sx: g.scale.x, sz: g.scale.z,
+  })));
+}
+function save() {           // 바뀔 때마다 이전 상태를 기록
+  const now = snapshot();
+  if (now === last) return;
+  history.push(last);
+  last = now;
+  localStorage.setItem(KEY, now);
+}
+function load(json) {
+  [...items].forEach(removeItem);
+  JSON.parse(json).forEach(addItem);
+}
+function undo() {
+  if (!history.length) return;
+  select(null);
+  last = history.pop();
+  load(last);
+  localStorage.setItem(KEY, last);
+}
+load(last);
+
+// ===== 선택 / 이동 =====
+const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
+const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+let selected = null, dragging = false, placing = false, offset = new THREE.Vector3();
+const box3 = new THREE.BoxHelper(new THREE.Object3D(), 0xff3300);
+box3.visible = false;
+scene.add(box3);
+
+function setMouse(e) {
+  mouse.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1);
+  ray.setFromCamera(mouse, camera);
+}
+function floorPoint() {
+  const p = new THREE.Vector3();
+  ray.ray.intersectPlane(floorPlane, p);
+  return p;
+}
+function pickItem() {
+  const hit = ray.intersectObjects(items, true).find(h => h.object.name !== 'label');
+  if (!hit) return null;
+  let o = hit.object;
+  while (!items.includes(o)) o = o.parent;
+  return o;
+}
+const snap = v => Math.round(v * 20) / 20; // 5cm 단위
+
+function select(g) {
+  selected = g;
+  box3.visible = !!g;
+  document.getElementById('sel').style.display = g ? 'block' : 'none';
+  if (!g) return;
+  box3.setFromObject(g);
+  const [w, , d] = CATALOG[g.userData.type].size;
+  document.getElementById('label').value = g.userData.label;
+  document.getElementById('w').value = +(w * g.scale.x).toFixed(2);
+  document.getElementById('d').value = +(d * g.scale.z).toFixed(2);
+  document.getElementById('h').value = +g.userData.lift.toFixed(2);
+  document.getElementById('ry').value = Math.round(g.rotation.y * 180 / Math.PI);
+  document.getElementById('rx').value = Math.round(g.rotation.x * 180 / Math.PI);
+}
+
+const canvas = renderer.domElement;
+canvas.addEventListener('pointerdown', e => {
+  setMouse(e);
+  if (placing) { placing = false; dragging = false; controls.enabled = true; save(); return; }
+  const g = pickItem();
+  if (!g) {  // 창문·문 클릭 → 열기/닫기
+    const s = ray.intersectObjects(sliders)[0];
+    if (s) { toggle(s.object); return; }
+  }
+  select(g);
+  if (g) {
+    dragging = true;
+    controls.enabled = false;
+    offset.copy(g.position).sub(floorPoint()).setY(0);
+  }
+});
+canvas.addEventListener('pointermove', e => {
+  if (!dragging || !selected) return;
+  setMouse(e);
+  const p = floorPoint().add(offset);
+  selected.position.x = Math.max(-W / 2, Math.min(W / 2, snap(p.x)));
+  selected.position.z = Math.max(-D / 2, Math.min(D / 2, snap(p.z)));
+  fixHeight(selected);
+  box3.setFromObject(selected);
+});
+addEventListener('pointerup', () => {
+  if (placing) return;
+  if (dragging) save();
+  dragging = false;
+  controls.enabled = true;
+});
+
+// ===== 버튼 / 키보드 =====
+const palette = document.getElementById('palette');
+for (const type in CATALOG) {
+  const b = document.createElement('button');
+  b.textContent = CATALOG[type].name;
+  b.onclick = () => {
+    const g = addItem({ type, x: 0, z: 0 });
+    select(g);
+    placing = dragging = true;     // 마우스를 따라다니다가 클릭하면 놓임
+    controls.enabled = false;
+    offset.set(0, 0, 0);
+  };
+  palette.appendChild(b);
+}
+
+function rotate(a, axis = 'y') { if (!selected) return; selected.rotation[axis] += a; select(selected); save(); }
+function del() { if (!selected) return; removeItem(selected); select(null); save(); }
+function copy() {
+  if (!selected) return;
+  const s = selected;
+  const g = addItem({ type: s.userData.type, label: s.userData.label, x: s.position.x + 0.3, z: s.position.z + 0.3,
+                      r: s.rotation.y, rx: s.rotation.x, y: s.userData.lift, sx: s.scale.x, sz: s.scale.z });
+  select(g); save();
+}
+
+document.getElementById('rot').onclick = () => rotate(Math.PI / 2);
+document.getElementById('del').onclick = del;
+document.getElementById('copy').onclick = copy;
+document.getElementById('label').onchange = e => { if (selected) { setLabel(selected, e.target.value); save(); } };
+for (const id of ['w', 'd']) {
+  document.getElementById(id).onchange = e => {
+    if (!selected) return;
+    const v = parseFloat(e.target.value);
+    if (!(v > 0)) return;
+    const [w, , d] = CATALOG[selected.userData.type].size;
+    if (id === 'w') selected.scale.x = v / w; else selected.scale.z = v / d;
+    setLabel(selected, selected.userData.label);
+    select(selected); save();
+  };
+}
+function lift(v) {
+  if (!selected) return;
+  selected.userData.lift = Math.max(0, Math.round(v * 100) / 100);
+  fixHeight(selected); select(selected); save();
+}
+document.getElementById('h').onchange = e => lift(parseFloat(e.target.value) || 0);
+for (const id of ['ry', 'rx']) document.getElementById(id).onchange = e => {
+  if (!selected) return;
+  selected.rotation[id[1]] = (parseFloat(e.target.value) || 0) * Math.PI / 180;
+  select(selected); save();
+};
+document.getElementById('undo').onclick = undo;
+document.getElementById('view3d').onclick = view3d;
+document.getElementById('viewTop').onclick = viewTop;
+document.getElementById('reset').onclick = () => {
+  if (!confirm('배치를 모두 지울까요?')) return;
+  select(null); load(JSON.stringify(DEFAULT)); save();
+};
+document.getElementById('png').onclick = () => {
+  const a = document.createElement('a');
+  a.href = canvas.toDataURL('image/png');
+  a.download = '부스배치.png';
+  a.click();
+};
+
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) return undo();
+  if (e.key === 'ArrowUp' && selected) { e.preventDefault(); lift(selected.userData.lift + 0.05); }
+  if (e.key === 'ArrowDown' && selected) { e.preventDefault(); lift(selected.userData.lift - 0.05); }
+  if (e.key === 'r' || e.key === 'R') rotate(Math.PI / 2);
+  if (e.key === 't' || e.key === 'T') rotate(Math.PI / 12, 'x');
+  if (e.key === 'g' || e.key === 'G') rotate(-Math.PI / 12, 'x');
+  if (e.key === 'q' || e.key === 'Q') rotate(Math.PI / 12);
+  if (e.key === 'e' || e.key === 'E') rotate(-Math.PI / 12);
+  if (e.key === 'c' || e.key === 'C') copy();
+  if (e.key === 'Delete' || e.key === 'Backspace') del();
+  if (e.key === 'Escape') select(null);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>
